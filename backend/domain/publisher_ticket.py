@@ -26,6 +26,11 @@ def issue(conn,edit,data,actor):
     ).fetchone()
     if previous:
         raise DomainError(409,"That original time span already has a publisher correction ticket")
+    chapter_ticket=conn.execute(
+        "SELECT 1 FROM chapter_correction_tickets WHERE chapter=%s",(edit["chapter"],)
+    ).fetchone()
+    if chapter_ticket:
+        raise DomainError(409,"Chapter already carries a whole-chapter correction ticket")
     body={"original":retained,"replacement":edit}
     digest=sha256(json.dumps(body,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return conn.execute(

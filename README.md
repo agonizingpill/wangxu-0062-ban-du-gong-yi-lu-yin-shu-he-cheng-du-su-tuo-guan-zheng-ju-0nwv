@@ -20,4 +20,24 @@ curl http://127.0.0.1:18641/health
 
 算法对同版本不同预校参考片按片采集 AR(2) 滞后对，用 Huber 回归预测读速。片与片之间不拼滞后数据。MAD 和最小 0.5 词/秒阈值共同构成异常界线。前两窗用作滞后输入。系统仅使用合成数据与外部工件定位字段。
 
-运行依赖 Python 3.11/FastAPI、PostgreSQL、Redis、worker、Nginx。业务代码在 `backend/domain`，数据约束在 `backend/migrations`，幂等种子位于 `backend/scripts/seed_demo.py`。角色定义见 `001_core.sql` 和路由依赖，章节状态见 `010_book_rate_register.sql` 与 `chapter_review.py`，授权撤回标记见 `030_replacement_permissions.sql` 与 `synthetic_license.py`。本地安装 `backend/requirements.txt`，配置数据库、Redis、JWT 并进入 `backend` 后运行 `uvicorn main:app` 与 `python -m core.queue_worker`。许可证见 [LICENSE](LICENSE)。
+## 整章拼稿与整章勘误票
+
+单段改速稿只修一个窗，但连播时一段的读速会作为后两窗的 AR(2) 滞后，可能把后续窗带偏。整章流程因此不再逐窗出票，而是把整章当作一次拼稿统一复判：
+
+- 前两窗固定保留母带原声，仅作滞后输入，不参与换段；其余各窗可取原声，或取同时满足“已有原段托管（`original_retention`）+ 本稿有效授权（`synthetic_grants` 未撤回）”的改速稿。
+- 用筛查时同版参考的同一份标定（`training_digest` 必须与 `chapter_rate_reviews` 一致，否则要求重新筛查），按拼稿后的读速逐窗重算 AR(2) 残差，只有每个被判定窗都落在校准带内才算过线。
+- 在所有过线拼法中取换段数最少的；DP 同时保留两条最优轨迹用于识别并列。无过线拼法或最少换段存在并列时一律暂缓（`deferred`），不任意选一种。
+- 撤权与签票在同一事务内裁决：签票事务对章节行 `FOR UPDATE`、对候选授权行 `FOR UPDATE`，先提交的撤权会让签票重新选拼法（选不出即暂缓）；票签出后再撤授权，票保留但 `shipping_allowed=false` 并列明撤回的授权。
+- 同一 `request_ref` 的重试为幂等重放，不会二次出票；票号或请求号冲突、章节已签整章票、章节已有单窗票都会被拒绝。
+- 查票接口回传拼法（每窗原声/改速、工件摘要、时长、拼稿读速）、逐窗判定（预测、残差、是否过线）以及凭证（授权号、托管单号、整章 manifest 摘要）。
+
+接口（均需 Bearer token，签票限 admin）：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/chapters/{code}/assembly` | 预演最优拼法，返回 feasible/deferred、换段数与逐窗判定 |
+| POST | `/chapters/{code}/chapter-ticket` | 整章签票，body 含 `request_ref`、`ticket_ref`，无解或并列返回 deferred |
+| GET | `/chapters/{code}/chapter-ticket` | 查票：拼法、判定、凭证与当前可下发状态 |
+| GET | `/chapter-ticket-requests/{request_ref}` | 按请求号查同次签票的最终裁决（含幂等重放） |
+
+运行依赖 Python 3.11/FastAPI、PostgreSQL、Redis、worker、Nginx。业务代码在 `backend/domain`，数据约束在 `backend/migrations`，幂等种子位于 `backend/scripts/seed_demo.py`。角色定义见 `001_core.sql` 和路由依赖，章节状态见 `010_book_rate_register.sql` 与 `chapter_review.py`，授权撤回标记见 `030_replacement_permissions.sql` 与 `synthetic_license.py`，整章拼稿与票见 `050_chapter_corrections.sql`、`chapter_assembly.py` 与 `chapter_ticket.py`。本地安装 `backend/requirements.txt`，配置数据库、Redis、JWT 并进入 `backend` 后运行 `uvicorn main:app` 与 `python -m core.queue_worker`。测试：`python -m pytest`（需一个可写的 PostgreSQL，连接串取 `DATABASE_URL`）。许可证见 [LICENSE](LICENSE)。
